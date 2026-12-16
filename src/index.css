@@ -1,0 +1,107 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root,
+[data-theme='light'] {
+  --brand: #ff7518;
+  --brand-dark: #cc5a10;
+  --brand-hover: #ff8533;
+  --brand-soft: #fff3e8;
+  --brand-line: #ffd0a8;
+  --brand-ink: #b3500e;
+  --on-brand: #ffffff;
+
+  --ink: #10151c;
+  --ink-2: #3d4652;
+  --text: #1c232c;
+  --muted: #6b7684;
+
+  --line: #e6e9ee;
+  --line-strong: #d6dbe3;
+  --surface: #ffffff;
+  --surface-2: #f7f8fa;
+  --elevated: #ffffff;
+  --panel-bg: var(--surface-2);
+  --card-bg: var(--surface);
+  --border: var(--line);
+
+  --inverse-bg: #10151c;
+  --inverse-fg: #d9dee6;
+
+  --success: #16a34a;
+  --success-soft: #ecfdf3;
+  --warning: #d97706;
+  --warning-soft: #fffbeb;
+  --danger: #e23744;
+  --danger-soft: #fdecee;
+  --info: #2563eb;
+  --info-soft: #eff6ff;
+
+  --radius-sm: 8px;
+  --radius: 14px;
+  --radius-lg: 20px;
+
+  --shadow-sm: 0 1px 2px rgba(16, 21, 28, 0.06);
+  --shadow: 0 6px 20px rgba(16, 21, 28, 0.08);
+  --shadow-lg: 0 18px 50px rgba(16, 21, 28, 0.16);
+}
+
+[data-theme='dark'],
+.dark {
+  --brand: #ff7518;
+  --brand-dark: #e56209;
+  --brand-hover: #ff8533;
+  --brand-soft: rgba(255, 117, 24, 0.16);
+  --brand-line: rgba(255, 117, 24, 0.32);
+  --brand-ink: #ff9a4a;
+  --on-brand: #ffffff;
+
+  --ink: #f3f6fa;
+  --ink-2: #c2ccd9;
+  --text: #e4eaf2;
+  --muted: #8e9bab;
+
+  --line: #232b36;
+  --line-strong: #333d4b;
+  --surface: #0f141a;
+  --surface-2: #161d26;
+  --elevated: #1a222c;
+  --panel-bg: var(--surface-2);
+  --card-bg: var(--surface-2);
+  --border: var(--line);
+
+  --inverse-bg: #080c11;
+  --inverse-fg: #c2ccd9;
+
+  --success: #22c55e;
+  --success-soft: rgba(34, 197, 94, 0.16);
+  --warning: #f59e0b;
+  --warning-soft: rgba(245, 158, 11, 0.16);
+  --danger: #ff5c68;
+  --danger-soft: #2c1417;
+  --info: #60a5fa;
+  --info-soft: rgba(96, 165, 250, 0.16);
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow: 0 6px 20px rgba(0, 0, 0, 0.36);
+  --shadow-lg: 0 18px 50px rgba(0, 0, 0, 0.5);
+}
+
+@layer base {
+  * {
+    border-color: var(--line);
+  }
+
+  body {
+    background-color: var(--surface-2);
+    color: var(--text);
+    font-family:
+      'Plus Jakarta Sans',
+      -apple-system,
+      BlinkMacSystemFont,
+      'Segoe UI',
+      Roboto,
+      sans-serif;
+  }
+}

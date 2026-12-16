@@ -43,21 +43,25 @@ flowchart LR
     CAT --> FS
 ```
 
-### 2.2 Firebase Authentication → Supabase Third-Party JWT Flow
+### 2.2 Firebase Authentication and Authorization
 
-Supabase does **not** accept raw Firebase ID tokens without explicit configuration. The integration works as follows:
+Firebase Authentication provides identity. Firestore Security Rules and trusted
+Cloud Functions enforce access by Firebase UID, builder ownership, custom
+claims, and project membership. Invitation tokens are hashed and are consumed
+only by authenticated Cloud Functions. This application has no Supabase token
+exchange or Firestore-to-Supabase synchronization in its runtime.
 
-1. **Firebase Auth & Custom Claims:** A Cloud Function (`onUserCreate` / `syncUserClaims`) sets Firebase custom claims (`role`, `builder_id`, `app_role: "authenticated"`).
-2. **Supabase Third-Party Auth Setup:** In **Supabase Dashboard → Authentication → Sign In / Providers → Third-Party Auth**, add **Firebase** with your Firebase Project ID (`https://securetoken.google.com/<FIREBASE_PROJECT_ID>`). Supabase automatically validates Firebase RS256 JWKS signatures, `iss`, `aud`, and `exp`.
-3. **Client Token Injection:** `src/lib/supabase.ts` initializes `createClient(VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY, { accessToken: async () => await auth.currentUser?.getIdToken() ?? null })`.
-4. **PostgreSQL RLS Enforcement:** Helper SQL functions read `auth.jwt() ->> 'sub'` (which equals `firebase_uid`) and `(auth.jwt() ->> 'role')` directly inside `CREATE POLICY` rules.
+The SQL files under `supabase/` are retained as historical migration
+artifacts only. They are not required to run the application and must not be
+applied as part of a Firebase deployment.
 
-### 2.3 Synchronization Architecture (Event-Driven & Idempotent)
+### 2.3 Firebase data and file access
 
-When operational entities created in Firestore (`builders`, `projects`, `projectMembers`, `materials`) are needed as foreign keys in PostgreSQL:
-- **Trigger:** Firestore `onDocumentWritten` Cloud Functions (`syncBuilderToSupabase`, `syncProjectToSupabase`, `syncProjectMemberToSupabase`, `syncMaterialToSupabase`).
-- **Idempotency:** Every sync writes to `sync_events (event_id PRIMARY KEY, entity_type, entity_id, payload_hash, status, attempts, last_error, synced_at)`. Duplicate triggers with matching `event_id` or `payload_hash` are skipped safely.
-- **Retry & Dead-Letter:** Cloud Functions retry transient failures with exponential backoff; persistent failures log to `sync_events` with `status = 'failed'` for admin inspection and replay.
+Operational records are stored in Firestore. Files are stored in Firebase
+Storage and accessed through authenticated downloads; new uploads use
+Firestore-metadata-keyed paths. Do not rely on tokenized download URLs as an
+authorization boundary. Existing production records containing legacy URLs
+must be audited and migrated or revoked before release.
 
 ### 2.4 Database Relationship Diagram (PostgreSQL Core + Synced Entities)
 
@@ -158,34 +162,21 @@ flowchart TD
 
 ### 3.1 Firestore Collections (Operational, Real-Time & Storage Metadata)
 1. `users/{uid}` — `uid`, `email`, `phone`, `displayName`, `photoURL`, `role` (`builder_owner` | `project_manager` | `site_engineer` | `accountant` | `viewer` | `buildmore_staff` | `super_admin`), `builderId`, `emailVerified`, `createdAt`, `updatedAt`.
-2. `builders/{builderId}` — `ownerUid`, `supabaseId`, `companyName`, `ownerName`, `businessAddress`, `city`, `pincode`, `gstNumber`, `panNumber`, `phone`, `email`, `logoUrl`, `documents` (`[{ type, name, storagePath, uploadedAt }]`), `verificationStatus` (`pending` | `under_review` | `verified` | `rejected`), `rejectionReason`, `verifiedBy`, `verifiedAt`, `createdAt`, `updatedAt`.
-3. `projects/{projectId}` — `builderId`, `supabaseId`, `name`, `location`, `pincode`, `projectType`, `budgetAmount`, `startDate`, `expectedEndDate`, `status` (`planning` | `active` | `on_hold` | `completed` | `archived`), `progressPercent`, `coverImageUrl`, `description`, `createdBy`, `createdAt`, `updatedAt`.
+2. `builders/{builderId}` — `ownerUid`, `companyName`, `ownerName`, `businessAddress`, `city`, `pincode`, `gstNumber`, `panNumber`, `phone`, `email`, `logoUrl`, `documents` (`[{ type, name, storagePath, uploadedAt }]`), `verificationStatus` (`pending` | `under_review` | `verified` | `rejected`), `rejectionReason`, `verifiedBy`, `verifiedAt`, `createdAt`, `updatedAt`.
+3. `projects/{projectId}` — `builderId`, `name`, `location`, `pincode`, `projectType`, `budgetAmount`, `startDate`, `expectedEndDate`, `status` (`planning` | `active` | `on_hold` | `completed` | `archived`), `progressPercent`, `coverImageUrl`, `description`, `createdBy`, `createdAt`, `updatedAt`.
 4. `projectMembers/{memberId}` — `projectId`, `builderId`, `userUid`, `email`, `displayName`, `role`, `permissions` (`canEditProject`, `canManageMaterials`, `canApproveQuotes`, `canPlaceOrders`, `canManageExpenses`, `canUploadDocs`), `inviteStatus` (`invited` | `active` | `revoked`), `createdAt`.
 5. `materials/{materialId}` — `slug`, `sku`, `name`, `brand`, `category`, `subcategory`, `unit` (`bag`, `sqft`, `box`, `piece`, `litre`, `kg`, `sheet`, `meter`), `unitPrice`, `tradePrice`, `gstRate`, `moq`, `dimensions`, `specs` (map), `imageUrl`, `sourceUrl` (`buildmore.in/p/...`), `inStock`, `isActive`, `updatedAt`.
 6. `tasks/{taskId}` — `projectId`, `builderId`, `title`, `description`, `assigneeUid`, `assigneeName`, `priority` (`low` | `medium` | `high` | `urgent`), `status` (`todo` | `in_progress` | `review` | `done`), `dueDate`, `createdBy`, `createdAt`, `updatedAt`.
-7. `documents/{docId}` — `projectId`, `builderId`, `folder` (`drawings` | `invoices` | `estimates` | `photos` | `contracts` | `other`), `fileName`, `mimeType`, `sizeBytes`, `storagePath`, `downloadUrl`, `visibility` (`builder_team` | `managers_only`), `uploadedBy`, `aiSummary`, `createdAt`.
+7. `documents/{docId}` — `projectId`, `builderId`, `folder` (`drawings` | `invoices` | `estimates` | `photos` | `contracts` | `other`), `fileName`, `mimeType`, `sizeBytes`, `storagePath`, `visibility` (`builder_team` | `managers_only`), `uploadedBy`, `aiSummary`, `createdAt`.
 8. `notifications/{notificationId}` — `recipientUid`, `builderId`, `type` (`quotation` | `order` | `delivery` | `project` | `kyc` | `announcement`), `title`, `body`, `link`, `isRead`, `createdAt`.
 9. `activityLogs/{logId}` — `builderId`, `projectId`, `actorUid`, `actorName`, `action`, `entityType`, `entityId`, `metadata`, `createdAt` (append-only).
 10. `aiThreads/{threadId}` & subcollection `messages/{messageId}` — `builderId`, `projectId`, `userUid`, `title`, `role` (`user` | `assistant`), `content`, `structuredPayload`, `createdAt`.
 
-*(Note: Relational transactional copies/projections for `product_requirements`, `quotations`, `quotation_items`, `orders`, `order_items`, `expenses`, `invoices`, and `reports` live primarily in **Supabase PostgreSQL**; lightweight status notifications and counters are pushed to Firestore `notifications` / `activityLogs`.)*
+### 3.2 Historical SQL migration artifacts
 
-### 3.2 Supabase PostgreSQL Tables
-Complete DDL + RLS scripts will be placed in `supabase/migrations/`:
-- `builders` (UUID PK, `firebase_uid` unique, `firestore_id` unique, KYC status, GST/PAN metadata)
-- `projects` (UUID PK, `builder_id` FK, `firestore_id` unique, budget, status, progress)
-- `project_members` (UUID PK, `project_id` FK, `builder_id` FK, `firebase_uid`, `role`, granular boolean permissions)
-- `materials` (UUID PK, `firestore_id` unique, `sku` unique, `category`, `subcategory`, `brand`, `unit`, `unit_price`, `trade_price`, `gst_rate`, `specs` JSONB)
-- `product_requirements` (UUID PK, `project_id` FK, `builder_id` FK, `material_id` FK nullable, custom/catalog item, `quantity`, `dimensions`, `unit`, `estimated_unit_price`, `notes`, `status`)
-- `quotations` (UUID PK, `builder_id` FK, `project_id` FK, `quote_number` unique, `status`, `subtotal`, `tax_total`, `discount_amount`, `transport_charge`, `grand_total`, `valid_until`, `share_token`, `notes`)
-- `quotation_items` (UUID PK, `quotation_id` FK, `material_id` FK nullable, `item_name`, `sku`, `unit`, `quantity`, `unit_price`, `gst_rate`, `tax_amount`, `line_total`)
-- `orders` (UUID PK, `builder_id` FK, `project_id` FK, `quotation_id` FK nullable, `order_number` unique, `status`, `payment_status`, `payment_method`, `delivery_address`, `expected_delivery_at`, `delivered_at`, `grand_total`)
-- `order_items` (UUID PK, `order_id` FK, `material_id` FK nullable, `item_name`, `unit`, `quantity`, `unit_price`, `gst_rate`, `line_total`)
-- `expenses` (UUID PK, `builder_id` FK, `project_id` FK, `category` CHECK (`material`, `labour`, `transportation`, `additional`), `vendor_name`, `description`, `amount`, `expense_date`, `receipt_doc_id`, `created_by_uid`)
-- `tasks` (UUID PK, `project_id` FK, `builder_id` FK, `firestore_id` unique, `title`, `status`, `priority`, `due_date`) — synced for project reporting
-- `invoices` (UUID PK, `order_id` FK unique, `builder_id` FK, `invoice_number` unique, `gst_breakup` JSONB, `total_amount`, `issued_at`, `pdf_storage_path`)
-- `reports` (UUID PK, `builder_id` FK, `project_id` FK nullable, `report_type`, `filters` JSONB, `summary` JSONB, `created_by_uid`, `created_at`)
-- `sync_events` (idempotency log, service-role only)
+The `supabase/migrations/` and `supabase/seed/` directories are retained for
+historical reference and are not part of the current application runtime.
+Current quotation, order, expense, and requirement records use Firestore.
 
 ---
 
@@ -220,12 +211,8 @@ builder-panel/
 │   └── src/
 │       ├── api/                         # Express/Hono REST router + auth/rate-limit middleware
 │       ├── ai/                          # OpenAI integration, catalog RAG, deterministic calculators
-│       ├── sync/                        # Idempotent Firestore -> Supabase sync triggers
 │       ├── triggers/                    # Auth & notification triggers
-│       └── utils/                       # Validation, Supabase admin client, PDF/email helpers
-├── supabase/
-│   ├── migrations/                      # Numbered SQL DDL, indexes, triggers, and RLS policies
-│   └── seed/                            # Seed categories & BuildMore catalog sample data
+│       └── utils/                       # Validation, Firebase admin, PDF/email helpers
 ├── src/
 │   ├── assets/
 │   ├── components/
@@ -249,10 +236,10 @@ builder-panel/
 │   │   ├── ai/                          # AI Chat, Quantity Calculator, Budget Estimator, Doc Analyzer
 │   │   └── admin/                       # Separate Admin Panel (KYC, Catalog, Quotes, Orders, Audits)
 │   ├── hooks/
-│   ├── lib/                             # firebase.ts, supabase.ts, queryClient.ts, apiClient.ts
+│   ├── lib/                             # firebase.ts, queryClient.ts, apiClient.ts
 │   ├── pages/
 │   ├── routes/                          # ProtectedRoute, RoleGuard, AppRouter
-│   ├── services/                        # Typed Firestore, Supabase & Cloud Function service modules
+│   ├── services/                        # Typed Firestore & Cloud Function service modules
 │   ├── types/                           # Shared domain TypeScript interfaces & DB types
 │   └── utils/                           # Deterministic calculators, currency/GST formatters, validators
 ├── tests/                               # Vitest unit/integration tests + security rule tests

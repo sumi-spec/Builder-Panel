@@ -1,0 +1,175 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+        'role' in request.auth.token &&
+        request.auth.token.role in ['super_admin', 'buildmore_staff'];
+    }
+
+    function isBuilderOwner(builderId) {
+      let builderPath = /databases/(default)/documents/builders/$(builderId);
+      return isSignedIn() &&
+        firestore.exists(builderPath) &&
+        firestore.get(builderPath).data.ownerUid == request.auth.uid;
+    }
+
+    function hasBuilderClaim(builderId) {
+      return isSignedIn() &&
+        (('builder_id' in request.auth.token && request.auth.token.builder_id == builderId) ||
+         ('builderId' in request.auth.token && request.auth.token.builderId == builderId));
+    }
+
+    function isBuilderMember(builderId) {
+      let userPath = /databases/(default)/documents/users/$(request.auth.uid);
+      return isSignedIn() &&
+        (isAdmin() ||
+         hasBuilderClaim(builderId) ||
+         isBuilderOwner(builderId) ||
+         (firestore.exists(userPath) &&
+          firestore.get(userPath).data.builderId == builderId));
+    }
+
+    function isActiveProjectMember(projectId) {
+      let memberPath = /databases/(default)/documents/projectMembers/$(projectId + '_' + request.auth.uid);
+      return isSignedIn() &&
+        firestore.exists(memberPath) &&
+        firestore.get(memberPath).data.inviteStatus == 'active';
+    }
+
+    function isProjectManager(builderId, projectId) {
+      let memberPath = /databases/(default)/documents/projectMembers/$(projectId + '_' + request.auth.uid);
+      return isAdmin() ||
+        isBuilderOwner(builderId) ||
+        (hasBuilderClaim(builderId) &&
+         'role' in request.auth.token &&
+         request.auth.token.role == 'project_manager') ||
+        (firestore.exists(memberPath) &&
+         firestore.get(memberPath).data.inviteStatus == 'active' &&
+         firestore.get(memberPath).data.role == 'project_manager');
+    }
+
+    function projectDocumentPath(docId) {
+      return /databases/(default)/documents/documents/$(docId);
+    }
+
+    function hasValidProjectDocument(builderId, projectId, folder, docId) {
+      let metadataPath = projectDocumentPath(docId);
+      return firestore.exists(metadataPath) &&
+        firestore.get(metadataPath).data.builderId == builderId &&
+        firestore.get(metadataPath).data.projectId == projectId &&
+        firestore.get(metadataPath).data.folder == folder &&
+        firestore.get(metadataPath).data.storagePath ==
+          'builders/' + builderId + '/projects/' + projectId + '/' + folder + '/' + docId;
+    }
+
+    function canReadProjectDocument(builderId, projectId, folder, docId) {
+      let metadataPath = projectDocumentPath(docId);
+      return hasValidProjectDocument(builderId, projectId, folder, docId) &&
+        !('downloadUrl' in firestore.get(metadataPath).data) &&
+        (
+          (firestore.get(metadataPath).data.visibility == 'builder_team' &&
+           (isBuilderMember(builderId) || isActiveProjectMember(projectId))) ||
+          (firestore.get(metadataPath).data.visibility == 'managers_only' &&
+           isProjectManager(builderId, projectId))
+        );
+    }
+
+    function canWriteProjectDocument(builderId, projectId, folder, docId) {
+      let metadataPath = projectDocumentPath(docId);
+      return isSignedIn() &&
+        hasValidProjectDocument(builderId, projectId, folder, docId) &&
+        firestore.get(metadataPath).data.uploadedBy == request.auth.uid &&
+        firestore.get(metadataPath).data.sizeBytes == request.resource.size &&
+        firestore.get(metadataPath).data.mimeType == request.resource.contentType &&
+        (
+          (firestore.get(metadataPath).data.visibility == 'builder_team' &&
+           (isBuilderMember(builderId) || isActiveProjectMember(projectId))) ||
+          (firestore.get(metadataPath).data.visibility == 'managers_only' &&
+           isProjectManager(builderId, projectId))
+        );
+    }
+
+    function canDeleteProjectDocument(builderId, projectId, folder, docId) {
+      let metadataPath = projectDocumentPath(docId);
+      return hasValidProjectDocument(builderId, projectId, folder, docId) &&
+        (
+          isProjectManager(builderId, projectId) ||
+          (firestore.get(metadataPath).data.uploadedBy == request.auth.uid &&
+           firestore.get(metadataPath).data.visibility == 'builder_team' &&
+           (isBuilderMember(builderId) || isActiveProjectMember(projectId)))
+        );
+    }
+
+    function isValidDocumentSize() {
+      return request.resource.size > 0 &&
+        request.resource.size <= 15 * 1024 * 1024;
+    }
+
+    function isValidImageOrPdf() {
+      return request.resource.contentType.matches('image/(jpeg|png|webp)') ||
+        request.resource.contentType == 'application/pdf';
+    }
+
+    function isValidKycFile() {
+      return isValidDocumentSize() &&
+        (request.resource.contentType.matches('image/(jpeg|png)') ||
+         request.resource.contentType == 'application/pdf');
+    }
+
+    function isValidLogoFile() {
+      return request.resource.size > 0 &&
+        request.resource.size <= 5 * 1024 * 1024 &&
+        request.resource.contentType.matches('image/(jpeg|png|webp)');
+    }
+
+    function isValidProjectFile() {
+      return isValidImageOrPdf() ||
+        request.resource.contentType in [
+          'application/acad',
+          'image/vnd.dwg',
+          'application/octet-stream'
+        ];
+    }
+
+    // KYC documents are available only to the builder owner and BuildMore admins.
+    match /builders/{builderId}/kyc/{documentId}/{fileName} {
+      allow read: if isAdmin() || isBuilderOwner(builderId);
+      allow create: if (isAdmin() || isBuilderOwner(builderId)) &&
+        isValidKycFile();
+      allow update, delete: if false;
+    }
+
+    // Legacy single-segment KYC path (read-only/create-only; no updates or deletes).
+    match /builders/{builderId}/kyc/{fileName} {
+      allow read: if isAdmin() || isBuilderOwner(builderId);
+      allow create: if (isAdmin() || isBuilderOwner(builderId)) &&
+        isValidKycFile();
+      allow update, delete: if false;
+    }
+
+    match /builders/{builderId}/logo/{fileName} {
+      allow read: if isSignedIn();
+      allow create: if (isAdmin() || isBuilderOwner(builderId)) &&
+        isValidLogoFile();
+      allow delete: if isAdmin() || isBuilderOwner(builderId);
+      allow update: if false;
+    }
+
+    // Project files are keyed by their Firestore metadata document ID so its
+    // visibility and tenant scope can be enforced for every download.
+    match /builders/{builderId}/projects/{projectId}/{folder}/{docId} {
+      allow read: if canReadProjectDocument(builderId, projectId, folder, docId);
+      allow create: if isValidDocumentSize() &&
+        isValidProjectFile() &&
+        canWriteProjectDocument(builderId, projectId, folder, docId);
+      allow update: if false;
+      allow delete: if canDeleteProjectDocument(builderId, projectId, folder, docId);
+    }
+  }
+}

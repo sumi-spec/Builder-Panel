@@ -1,0 +1,1362 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // This security rules file assumes the following Firestore structures
+    // for the Firebase-backed BuildMore Builder Panel.
+    // Date fields may be Firestore timestamps or ISO-8601 strings; current
+    // client services write ISO strings.
+    //
+    // 1. Collection: users/{uid}
+    //    Document ID: Firebase Auth UID
+    //    Fields:
+    //      - uid: string (required, immutable, == uid)
+    //      - email: string (required, valid email, <= 254 chars)
+    //      - phone: string | null (optional, 7..20 chars)
+    //      - displayName: string (required, 1..100 chars)
+    //      - photoURL: string | null (optional, http(s) URL, <= 500 chars)
+    //      - role: string (required, enum: builder_owner | project_manager | site_engineer | accountant | viewer | buildmore_staff | super_admin)
+    //      - builderId: string | null (required, <= 128 chars; null on client self-create, immutable by client)
+    //      - emailVerified: bool (required, immutable by client)
+    //      - createdAt: timestamp (required, immutable)
+    //      - updatedAt: timestamp (required)
+    //
+    // 2. Collection: builders/{builderId}
+    //    Document ID: Builder organization ID
+    //    Fields:
+    //      - id: string (optional, == builderId)
+    //      - supabaseId: string | null (optional, server/admin managed, <= 64 chars)
+    //      - ownerUid: string (required, immutable, == auth.uid on client create)
+    //      - companyName: string (required, 2..150 chars)
+    //      - ownerName: string (required, 2..100 chars)
+    //      - businessAddress: string (required, 5..500 chars)
+    //      - city: string (required, 2..100 chars)
+    //      - state: string (required, 2..100 chars)
+    //      - pincode: string (required, 6-digit Indian pincode)
+    //      - gstNumber: string (required, 15-char GSTIN; immutable once verified)
+    //      - panNumber: string (required, 10-char PAN; immutable once verified)
+    //      - phone: string (required, Indian mobile format)
+    //      - email: string (required, valid email, <= 254 chars)
+    //      - logoUrl: string | null (optional, http(s) URL, <= 500 chars)
+    //      - documents: list<map> (required, <= 10 KYC document maps scoped to builders/{builderId}/...)
+    //      - verificationStatus: string (required, enum: pending | under_review | verified | rejected)
+    //      - rejectionReason: string | null (optional, admin-controlled, <= 500 chars)
+    //      - verifiedBy: string | null (optional, admin-controlled, <= 128 chars)
+    //      - verifiedAt: timestamp | null (optional, admin-controlled)
+    //      - createdAt: timestamp (required, immutable)
+    //      - updatedAt: timestamp (required)
+    //
+    // 3. Collection: projects/{projectId}
+    //    Document ID: Project ID
+    //    Fields:
+    //      - id: string (optional, == projectId)
+    //      - supabaseId: string | null (optional, server/admin managed, <= 64 chars)
+    //      - builderId: string (required, immutable, <= 128 chars)
+    //      - name: string (required, 3..150 chars)
+    //      - location: string (required, 3..300 chars)
+    //      - pincode: string | null (optional, empty or 6-digit Indian pincode)
+    //      - projectType: string (required, enum: residential | commercial | interior | renovation | industrial | infrastructure)
+    //      - budgetAmount: number (required, 0..100000000000)
+    //      - startDate: timestamp | string (required, date/ISO <= 32 chars)
+    //      - expectedEndDate: timestamp | string (required, date/ISO <= 32 chars)
+    //      - status: string (required, enum: planning | active | on_hold | completed | archived)
+    //      - progressPercent: number (required, 0..100)
+    //      - description: string | null (optional, <= 2000 chars)
+    //      - coverImageUrl: string | null (optional, http(s) URL, <= 500 chars)
+    //      - photos: list<string> (optional, <= 20 http(s) URLs, each <= 500 chars)
+    //      - createdBy: string (required, immutable, == auth.uid on create)
+    //      - createdAt: timestamp (required, immutable)
+    //      - updatedAt: timestamp (required)
+    //
+    // 4. Collection: projectMembers/{memberId}
+    //    Document ID: Membership ID (recommended deterministic `{projectId}_{userUid}` for rule lookups)
+    //    Fields:
+    //      - id: string (optional, == memberId)
+    //      - projectId: string (required, immutable, <= 128 chars)
+    //      - builderId: string (required, immutable, <= 128 chars)
+    //      - userUid: string | null (optional, <= 128 chars)
+    //      - email: string (required, valid email, <= 254 chars)
+    //      - displayName: string (required, 1..100 chars)
+    //      - role: string (required, enum: builder_owner | project_manager | site_engineer | accountant | viewer)
+    //      - permissions: map (required, exact keys: canEditProject, canManageMaterials, canApproveQuotes, canPlaceOrders, canManageExpenses, canUploadDocs -> bool)
+    //      - inviteStatus: string (required, enum: invited | active | revoked)
+    //      - createdAt: timestamp (required, immutable)
+    //
+    // 5. Collection: materials/{materialId}
+    //    Document ID: Material ID
+    //    Fields:
+    //      - id: string (optional, == materialId)
+    //      - supabaseId: string | null (optional, <= 64 chars)
+    //      - slug: string (required, 1..150 chars)
+    //      - sku: string (required, 1..64 chars)
+    //      - name: string (required, 2..200 chars)
+    //      - brand: string (required, 1..100 chars)
+    //      - category: string (required, enum matching MATERIAL_CATEGORIES)
+    //      - subcategory: string (required, 1..100 chars)
+    //      - unit: string (required, 1..30 chars)
+    //      - unitPrice: number (required, 0..100000000)
+    //      - tradePrice: number (required, 0..100000000)
+    //      - gstRate: number (required, 0..28)
+    //      - moq: number (required, 1..1000000)
+    //      - dimensions: string | null (optional, <= 120 chars)
+    //      - specs: map (required, <= 30 keys)
+    //      - imageUrl: string | null (optional, http(s) URL, <= 500 chars)
+    //      - sourceUrl: string | null (optional, http(s) URL, <= 500 chars)
+    //      - inStock: bool (required)
+    //      - isActive: bool (required)
+    //      - updatedAt: timestamp (required)
+    //
+    // 6. Collection: categories/{categoryId}
+    //    Document ID: Category ID
+    //    Fields:
+    //      - id: string (optional, == categoryId)
+    //      - name: string (required, 2..100 chars)
+    //      - slug: string (required, 1..100 chars)
+    //      - description: string | null (optional, <= 500 chars)
+    //      - imageUrl: string | null (optional, http(s) URL, <= 500 chars)
+    //      - parentId: string | null (optional, <= 128 chars)
+    //      - sortOrder: number (optional, 0..10000)
+    //      - isActive: bool (required)
+    //      - updatedAt: timestamp (required)
+    //
+    // 7. Collection: tasks/{taskId}
+    //    Document ID: Task ID
+    //    Fields:
+    //      - id: string (optional, == taskId)
+    //      - projectId: string (required, immutable, <= 128 chars)
+    //      - builderId: string (required, immutable, <= 128 chars)
+    //      - title: string (required, 2..200 chars)
+    //      - description: string | null (optional, <= 2000 chars)
+    //      - assigneeUid: string | null (optional, <= 128 chars)
+    //      - assigneeName: string | null (optional, <= 100 chars)
+    //      - priority: string (required, enum: low | medium | high | urgent)
+    //      - status: string (required, enum: todo | in_progress | review | done)
+    //      - dueDate: timestamp | string | null (optional, date/ISO <= 32 chars)
+    //      - createdBy: string (required, immutable, == auth.uid on create)
+    //      - createdAt: timestamp (required, immutable)
+    //      - updatedAt: timestamp (required)
+    //
+    // 8. Collection: documents/{docId}
+    //    Document ID: Document metadata ID
+    //    Fields:
+    //      - id: string (optional, == docId)
+    //      - projectId: string (required, immutable, <= 128 chars)
+    //      - builderId: string (required, immutable, <= 128 chars)
+    //      - folder: string (required, enum: drawings | invoices | estimates | photos | contracts | other)
+    //      - fileName: string (required, 1..255 chars)
+    //      - mimeType: string (required, allowed upload MIME types)
+    //      - sizeBytes: int (required, 1..15728640)
+    //      - storagePath: string (required, immutable, scoped to builders/{builderId}/.../{projectId}/...)
+    //      - downloadUrl: string (required, http(s) URL, <= 1000 chars)
+    //      - visibility: string (required, enum: builder_team | managers_only)
+    //      - uploadedBy: string (required, immutable, == auth.uid on create)
+    //      - uploadedByName: string | null (optional, <= 100 chars)
+    //      - aiSummary: string | null (optional, admin/server written, <= 5000 chars)
+    //      - createdAt: timestamp (required, immutable)
+    //
+    // 9. Collection: notifications/{notificationId}
+    //    Document ID: Notification ID
+    //    Fields:
+    //      - id: string (optional, == notificationId)
+    //      - recipientUid: string (required, immutable, <= 128 chars)
+    //      - builderId: string | null (optional, immutable, <= 128 chars)
+    //      - type: string (required, enum: quotation | order | delivery | project | kyc | announcement)
+    //      - title: string (required, 1..150 chars)
+    //      - body: string (required, 1..1000 chars)
+    //      - link: string | null (optional, <= 300 chars)
+    //      - isRead: bool (required)
+    //      - createdAt: timestamp (required, immutable)
+    //
+    // 10. Collection: activityLogs/{logId} (Append-Only)
+    //     Document ID: Log ID
+    //     Fields:
+    //       - id: string (optional, == logId)
+    //       - builderId: string (required, <= 128 chars)
+    //       - projectId: string | null (optional, <= 128 chars)
+    //       - actorUid: string (required, == auth.uid on create)
+    //       - actorName: string (required, 1..100 chars)
+    //       - action: string (required, 1..100 chars)
+    //       - entityType: string (required, 1..64 chars)
+    //       - entityId: string (required, 1..128 chars)
+    //       - metadata: map (optional, <= 20 keys)
+    //       - createdAt: timestamp (required, recent)
+    //
+    // 11. Collection: aiThreads/{threadId}
+    //     Document ID: Thread ID
+    //     Fields:
+    //       - id: string (optional, == threadId)
+    //       - builderId: string (required, immutable, <= 128 chars)
+    //       - projectId: string | null (optional, immutable, <= 128 chars)
+    //       - userUid: string (required, immutable, == auth.uid on create)
+    //       - title: string (required, 1..200 chars)
+    //       - createdAt: timestamp (required, immutable)
+    //       - updatedAt: timestamp (required)
+    //
+    // 12. Subcollection: aiThreads/{threadId}/messages/{messageId}
+    //     Document ID: Message ID
+    //     Fields:
+    //       - id: string (optional, == messageId)
+    //       - role: string (required, enum: user | assistant)
+    //       - content: string (required, 1..16000 chars)
+    //       - structuredPayload: map (optional, server/admin written, <= 30 keys)
+    //       - createdAt: timestamp (required, immutable)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Core Auth, Role & Tenant Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Authority derived strictly from Firebase Auth custom claims set by server.
+    function isSuperAdmin() {
+      return isAuthenticated() &&
+             ('role' in request.auth.token) &&
+             request.auth.token.role == 'super_admin';
+    }
+
+    function isAdmin() {
+      return isAuthenticated() &&
+             ('role' in request.auth.token) &&
+             request.auth.token.role in ['super_admin', 'buildmore_staff'];
+    }
+
+    function hasClaimBuilderId(builderId) {
+      return ('builderId' in request.auth.token && request.auth.token.builderId == builderId) ||
+             ('builder_id' in request.auth.token && request.auth.token.builder_id == builderId);
+    }
+
+    function isBuilderOwner(builderId) {
+      return isAuthenticated() &&
+             exists(/databases/$(database)/documents/builders/$(builderId)) &&
+             get(/databases/$(database)/documents/builders/$(builderId)).data.ownerUid == request.auth.uid;
+    }
+
+    // Note: users/{uid}.builderId cannot be self-assigned to a non-null value by clients.
+    function hasUserDocBuilderId(builderId) {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.builderId == builderId;
+    }
+
+    function isBuilderMember(builderId) {
+      return isAuthenticated() &&
+             builderId is string &&
+             builderId.size() > 0 &&
+             (hasClaimBuilderId(builderId) ||
+              isBuilderOwner(builderId) ||
+              hasUserDocBuilderId(builderId));
+    }
+
+    function hasBuilderRoleFor(builderId, allowedRoles) {
+      return isAuthenticated() && (
+        ('builder_owner' in allowedRoles && isBuilderOwner(builderId)) ||
+        (hasClaimBuilderId(builderId) &&
+         ('role' in request.auth.token) &&
+         request.auth.token.role in allowedRoles) ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.builderId == builderId &&
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in allowedRoles)
+      );
+    }
+
+    function isActiveProjectMember(projectId) {
+      return isAuthenticated() &&
+             projectId is string &&
+             projectId.size() > 0 &&
+             exists(/databases/$(database)/documents/projectMembers/$(projectId + '_' + request.auth.uid)) &&
+             get(/databases/$(database)/documents/projectMembers/$(projectId + '_' + request.auth.uid)).data.inviteStatus == 'active';
+    }
+
+    function hasProjectPermission(projectId, permKey) {
+      return isActiveProjectMember(projectId) &&
+             get(/databases/$(database)/documents/projectMembers/$(projectId + '_' + request.auth.uid)).data.permissions[permKey] == true;
+    }
+
+    function projectExistsInBuilder(projectId, builderId) {
+      return projectId is string &&
+             projectId.size() > 0 &&
+             exists(/databases/$(database)/documents/projects/$(projectId)) &&
+             get(/databases/$(database)/documents/projects/$(projectId)).data.builderId == builderId;
+    }
+
+    // ===============================================================
+    // Generic Field & Validation Helper Functions
+    // ===============================================================
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+             data[field] == null ||
+             isValidString(data[field], minLen, maxLen);
+    }
+
+    function isValidOptionalId(data, docId) {
+      return !('id' in data) || (data.id is string && data.id == docId);
+    }
+
+    function isValidUrl(url) {
+      return url is string &&
+             url.size() >= 8 &&
+             url.size() <= 1000 &&
+             (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    function isValidOptionalUrl(data, field, maxLen) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is string &&
+              data[field].size() <= maxLen &&
+              isValidUrl(data[field]));
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+             email.size() >= 5 &&
+             email.size() <= 254 &&
+             email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidIndianPhone(phone) {
+      return phone is string &&
+             phone.matches("^(\\+91)?[6-9]\\d{9}$");
+    }
+
+    function isValidPincode(pincode) {
+      return pincode is string &&
+             pincode.matches("^[1-9][0-9]{5}$");
+    }
+
+    function isValidGstin(gstin) {
+      return gstin is string &&
+             gstin.matches("^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$");
+    }
+
+    function isValidPan(pan) {
+      return pan is string &&
+             pan.matches("^[A-Z]{5}[0-9]{4}[A-Z]{1}$");
+    }
+
+    function isValidDateString(dateStr) {
+      return dateStr is string &&
+             dateStr.size() >= 10 &&
+             dateStr.size() <= 32 &&
+             dateStr.matches("^\\d{4}-\\d{2}-\\d{2}(T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,6})?Z?)?$");
+    }
+
+    function isValidDateOrTimestamp(val) {
+      return (val is timestamp) || isValidDateString(val);
+    }
+
+    function isRecentOrValidDateString(time) {
+      return isValidDateString(time) ||
+             (time is timestamp &&
+              time > request.time - duration.value(5, 'm') &&
+              time <= request.time);
+    }
+
+    function isValidNumberRange(val, minVal, maxVal) {
+      return val is number && val >= minVal && val <= maxVal;
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update)
+    // ===============================================================
+
+    function isValidUser(data, uid) {
+      let allowedRoles = [
+        'builder_owner', 'project_manager', 'site_engineer',
+        'accountant', 'viewer', 'buildmore_staff', 'super_admin'
+      ];
+      return hasRequiredFields(data, ['uid', 'email', 'displayName', 'role', 'builderId', 'emailVerified', 'createdAt', 'updatedAt']) &&
+             hasOnlyAllowedFields(data, ['uid', 'email', 'phone', 'displayName', 'photoURL', 'role', 'builderId', 'emailVerified', 'createdAt', 'updatedAt']) &&
+             data.uid is string && data.uid == uid &&
+             isValidEmail(data.email) &&
+             isValidOptionalString(data, 'phone', 7, 20) &&
+             isValidString(data.displayName, 1, 100) &&
+             isValidOptionalUrl(data, 'photoURL', 500) &&
+             data.role in allowedRoles &&
+             (data.builderId == null || isValidString(data.builderId, 1, 128)) &&
+             data.emailVerified is bool &&
+             isValidDateOrTimestamp(data.createdAt) &&
+             isValidDateOrTimestamp(data.updatedAt);
+    }
+
+    function isValidBuilderDocument(docMap, builderId) {
+      let docTypes = ['gst_certificate', 'pan_card', 'incorporation', 'trade_license', 'other'];
+      let allowedMimes = ['application/pdf', 'image/jpeg', 'image/png'];
+      let docStatuses = ['pending', 'under_review', 'verified', 'rejected'];
+      return docMap is map &&
+             docMap.keys().hasAll(['id', 'type', 'name', 'storagePath', 'uploadedAt']) &&
+             docMap.keys().hasOnly([
+               'id', 'type', 'name', 'storagePath', 'mimeType', 'sizeBytes',
+               'status', 'downloadUrl', 'uploadedAt'
+             ]) &&
+             isValidString(docMap.id, 1, 64) &&
+             docMap.type in docTypes &&
+             isValidString(docMap.name, 1, 150) &&
+             docMap.storagePath is string &&
+             docMap.storagePath.size() <= 300 &&
+             docMap.storagePath.matches("^builders/" + builderId + "/kyc/.*") &&
+             (!('mimeType' in docMap) || docMap.mimeType in allowedMimes) &&
+             (!('sizeBytes' in docMap) || (docMap.sizeBytes is int && docMap.sizeBytes > 0 && docMap.sizeBytes <= 15728640)) &&
+             (!('status' in docMap) || docMap.status in docStatuses) &&
+             (!('downloadUrl' in docMap) || docMap.downloadUrl == null) &&
+             isValidDateOrTimestamp(docMap.uploadedAt);
+    }
+
+    function isValidBuilderDocumentsList(docs, builderId) {
+      return docs is list &&
+             docs.size() <= 10 &&
+             (docs.size() <= 0 || isValidBuilderDocument(docs[0], builderId)) &&
+             (docs.size() <= 1 || isValidBuilderDocument(docs[1], builderId)) &&
+             (docs.size() <= 2 || isValidBuilderDocument(docs[2], builderId)) &&
+             (docs.size() <= 3 || isValidBuilderDocument(docs[3], builderId)) &&
+             (docs.size() <= 4 || isValidBuilderDocument(docs[4], builderId)) &&
+             (docs.size() <= 5 || isValidBuilderDocument(docs[5], builderId)) &&
+             (docs.size() <= 6 || isValidBuilderDocument(docs[6], builderId)) &&
+             (docs.size() <= 7 || isValidBuilderDocument(docs[7], builderId)) &&
+             (docs.size() <= 8 || isValidBuilderDocument(docs[8], builderId)) &&
+             (docs.size() <= 9 || isValidBuilderDocument(docs[9], builderId));
+    }
+
+    function isValidBuilder(data, builderId) {
+      let statuses = ['pending', 'under_review', 'verified', 'rejected'];
+      return hasRequiredFields(data, [
+               'ownerUid', 'companyName', 'ownerName', 'businessAddress',
+               'city', 'state', 'pincode', 'gstNumber', 'panNumber',
+               'phone', 'email', 'documents', 'verificationStatus',
+               'createdAt', 'updatedAt'
+             ]) &&
+             hasOnlyAllowedFields(data, [
+               'id', 'supabaseId', 'ownerUid', 'companyName', 'ownerName',
+               'businessAddress', 'city', 'state', 'pincode', 'gstNumber',
+               'panNumber', 'phone', 'email', 'logoUrl', 'logoStoragePath',
+               'documents', 'verificationStatus', 'rejectionReason',
+               'verifiedBy', 'verifiedAt', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidOptionalId(data, builderId) &&
+             isValidOptionalString(data, 'supabaseId', 1, 64) &&
+             isValidString(data.ownerUid, 1, 128) &&
+             isValidString(data.companyName, 2, 150) &&
+             isValidString(data.ownerName, 2, 100) &&
+             isValidString(data.businessAddress, 5, 500) &&
+             isValidString(data.city, 2, 100) &&
+             isValidString(data.state, 2, 100) &&
+             isValidPincode(data.pincode) &&
+             isValidGstin(data.gstNumber) &&
+             isValidPan(data.panNumber) &&
+             isValidIndianPhone(data.phone) &&
+             isValidEmail(data.email) &&
+             isValidOptionalUrl(data, 'logoUrl', 500) &&
+             isValidOptionalString(data, 'logoStoragePath', 1, 300) &&
+             isValidBuilderDocumentsList(data.documents, builderId) &&
+             data.verificationStatus in statuses &&
+             isValidOptionalString(data, 'rejectionReason', 1, 500) &&
+             isValidOptionalString(data, 'verifiedBy', 1, 128) &&
+             (!('verifiedAt' in data) || data.verifiedAt == null || isValidDateOrTimestamp(data.verifiedAt)) &&
+             isValidDateOrTimestamp(data.createdAt) &&
+             isValidDateOrTimestamp(data.updatedAt);
+    }
+
+    function isValidPhotoList(photos) {
+      return photos is list &&
+             photos.size() <= 20 &&
+             (photos.size() <= 0 || isValidUrl(photos[0])) &&
+             (photos.size() <= 1 || isValidUrl(photos[1])) &&
+             (photos.size() <= 2 || isValidUrl(photos[2])) &&
+             (photos.size() <= 3 || isValidUrl(photos[3])) &&
+             (photos.size() <= 4 || isValidUrl(photos[4])) &&
+             (photos.size() <= 5 || isValidUrl(photos[5])) &&
+             (photos.size() <= 6 || isValidUrl(photos[6])) &&
+             (photos.size() <= 7 || isValidUrl(photos[7])) &&
+             (photos.size() <= 8 || isValidUrl(photos[8])) &&
+             (photos.size() <= 9 || isValidUrl(photos[9])) &&
+             (photos.size() <= 10 || isValidUrl(photos[10])) &&
+             (photos.size() <= 11 || isValidUrl(photos[11])) &&
+             (photos.size() <= 12 || isValidUrl(photos[12])) &&
+             (photos.size() <= 13 || isValidUrl(photos[13])) &&
+             (photos.size() <= 14 || isValidUrl(photos[14])) &&
+             (photos.size() <= 15 || isValidUrl(photos[15])) &&
+             (photos.size() <= 16 || isValidUrl(photos[16])) &&
+             (photos.size() <= 17 || isValidUrl(photos[17])) &&
+             (photos.size() <= 18 || isValidUrl(photos[18])) &&
+             (photos.size() <= 19 || isValidUrl(photos[19]));
+    }
+
+    function isValidProject(data, projectId) {
+      let projectTypes = ['residential', 'commercial', 'interior', 'renovation', 'industrial', 'infrastructure'];
+      let projectStatuses = ['planning', 'active', 'on_hold', 'completed', 'archived'];
+      return hasRequiredFields(data, [
+               'builderId', 'name', 'location', 'projectType', 'budgetAmount',
+               'startDate', 'expectedEndDate', 'status', 'progressPercent',
+               'createdBy', 'createdAt', 'updatedAt'
+             ]) &&
+             hasOnlyAllowedFields(data, [
+               'id', 'supabaseId', 'builderId', 'name', 'location', 'pincode',
+               'projectType', 'budgetAmount', 'startDate', 'expectedEndDate',
+               'status', 'progressPercent', 'description', 'coverImageUrl',
+               'photos', 'createdBy', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidOptionalId(data, projectId) &&
+             isValidOptionalString(data, 'supabaseId', 1, 64) &&
+             isValidString(data.builderId, 1, 128) &&
+             isValidString(data.name, 3, 150) &&
+             isValidString(data.location, 3, 300) &&
+             (!('pincode' in data) || data.pincode == null || data.pincode == '' || isValidPincode(data.pincode)) &&
+             data.projectType in projectTypes &&
+             isValidNumberRange(data.budgetAmount, 0, 100000000000) &&
+             isValidDateOrTimestamp(data.startDate) &&
+             isValidDateOrTimestamp(data.expectedEndDate) &&
+             data.status in projectStatuses &&
+             isValidNumberRange(data.progressPercent, 0, 100) &&
+             isValidOptionalString(data, 'description', 0, 2000) &&
+             isValidOptionalUrl(data, 'coverImageUrl', 500) &&
+             (!('photos' in data) || isValidPhotoList(data.photos)) &&
+             isValidString(data.createdBy, 1, 128) &&
+             isValidDateOrTimestamp(data.createdAt) &&
+             isValidDateOrTimestamp(data.updatedAt);
+    }
+
+    function isValidTeamPermissions(perms) {
+      let keys = [
+        'canEditProject', 'canManageMaterials', 'canApproveQuotes',
+        'canPlaceOrders', 'canManageExpenses', 'canUploadDocs'
+      ];
+      return perms is map &&
+             perms.keys().hasAll(keys) &&
+             perms.keys().hasOnly(keys) &&
+             perms.canEditProject is bool &&
+             perms.canManageMaterials is bool &&
+             perms.canApproveQuotes is bool &&
+             perms.canPlaceOrders is bool &&
+             perms.canManageExpenses is bool &&
+             perms.canUploadDocs is bool;
+    }
+
+    function isValidProjectMember(data, memberId) {
+      let teamRoles = ['builder_owner', 'project_manager', 'site_engineer', 'accountant', 'viewer'];
+      let inviteStatuses = ['invited', 'active', 'revoked'];
+      return hasRequiredFields(data, [
+               'projectId', 'builderId', 'email', 'displayName',
+               'role', 'permissions', 'inviteStatus', 'createdAt'
+             ]) &&
+             hasOnlyAllowedFields(data, [
+               'id', 'projectId', 'builderId', 'userUid', 'email',
+               'displayName', 'role', 'permissions', 'inviteStatus', 'createdAt'
+             ]) &&
+             isValidOptionalId(data, memberId) &&
+             isValidString(data.projectId, 1, 128) &&
+             isValidString(data.builderId, 1, 128) &&
+             isValidOptionalString(data, 'userUid', 1, 128) &&
+             isValidEmail(data.email) &&
+             isValidString(data.displayName, 1, 100) &&
+             data.role in teamRoles &&
+             isValidTeamPermissions(data.permissions) &&
+             data.inviteStatus in inviteStatuses &&
+             isValidDateOrTimestamp(data.createdAt);
+    }
+
+    function isValidMaterial(data, materialId) {
+      let categories = [
+        'Tiles', 'Sanitaryware', 'Bathroom Fittings', 'Kitchen Products',
+        'Electrical Products', 'Plumbing Products', 'Paints', 'Cement',
+        'Steel', 'Doors', 'Windows', 'Other Construction Materials'
+      ];
+      let units = ['bag', 'sqft', 'box', 'piece', 'litre', 'kg', 'sheet', 'meter', 'ton', 'set', 'roll', 'bundle', 'cft', 'cum'];
+      return hasRequiredFields(data, [
+               'slug', 'sku', 'name', 'brand', 'category', 'subcategory',
+               'unit', 'unitPrice', 'tradePrice', 'gstRate', 'moq',
+               'specs', 'inStock', 'isActive', 'updatedAt'
+             ]) &&
+             hasOnlyAllowedFields(data, [
+               'id', 'supabaseId', 'slug', 'sku', 'name', 'brand', 'category',
+               'subcategory', 'unit', 'unitPrice', 'tradePrice', 'gstRate',
+               'moq', 'dimensions', 'specs', 'imageUrl', 'sourceUrl',
+               'inStock', 'isActive', 'updatedAt'
+             ]) &&
+             isValidOptionalId(data, materialId) &&
+             isValidOptionalString(data, 'supabaseId', 1, 64) &&
+             isValidString(data.slug, 1, 150) &&
+             isValidString(data.sku, 1, 64) &&
+             isValidString(data.name, 2, 200) &&
+             isValidString(data.brand, 1, 100) &&
+             data.category in categories &&
+             isValidString(data.subcategory, 1, 100) &&
+             data.unit in units &&
+             isValidNumberRange(data.unitPrice, 0, 100000000) &&
+             isValidNumberRange(data.tradePrice, 0, 100000000) &&
+             isValidNumberRange(data.gstRate, 0, 28) &&
+             isValidNumberRange(data.moq, 1, 1000000) &&
+             isValidOptionalString(data, 'dimensions', 1, 120) &&
+             data.specs is map && data.specs.keys().size() <= 30 &&
+             isValidOptionalUrl(data, 'imageUrl', 500) &&
+             isValidOptionalUrl(data, 'sourceUrl', 500) &&
+             data.inStock is bool &&
+             data.isActive is bool &&
+             isValidDateOrTimestamp(data.updatedAt);
+    }
+
+    function isValidCategory(data, categoryId) {
+      return hasRequiredFields(data, ['name', 'slug', 'isActive', 'updatedAt']) &&
+             hasOnlyAllowedFields(data, ['id', 'name', 'slug', 'description', 'imageUrl', 'parentId', 'sortOrder', 'isActive', 'updatedAt']) &&
+             isValidOptionalId(data, categoryId) &&
+             isValidString(data.name, 2, 100) &&
+             isValidString(data.slug, 1, 100) &&
+             isValidOptionalString(data, 'description', 0, 500) &&
+             isValidOptionalUrl(data, 'imageUrl', 500) &&
+             (!('parentId' in data) || data.parentId == null || isValidString(data.parentId, 1, 128)) &&
+             (!('sortOrder' in data) || data.sortOrder == null || isValidNumberRange(data.sortOrder, 0, 10000)) &&
+             data.isActive is bool &&
+             isValidDateOrTimestamp(data.updatedAt);
+    }
+
+    function isValidTask(data, taskId) {
+      let priorities = ['low', 'medium', 'high', 'urgent'];
+      let statuses = ['todo', 'in_progress', 'review', 'done'];
+      return hasRequiredFields(data, [
+               'projectId', 'builderId', 'title', 'priority', 'status',
+               'createdBy', 'createdAt', 'updatedAt'
+             ]) &&
+             hasOnlyAllowedFields(data, [
+               'id', 'projectId', 'builderId', 'title', 'description',
+               'assigneeUid', 'assigneeName', 'priority', 'status',
+               'dueDate', 'createdBy', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidOptionalId(data, taskId) &&
+             isValidString(data.projectId, 1, 128) &&
+             isValidString(data.builderId, 1, 128) &&
+             isValidString(data.title, 2, 200) &&
+             isValidOptionalString(data, 'description', 0, 2000) &&
+             isValidOptionalString(data, 'assigneeUid', 1, 128) &&
+             isValidOptionalString(data, 'assigneeName', 1, 100) &&
+             data.priority in priorities &&
+             data.status in statuses &&
+             (!('dueDate' in data) || data.dueDate == null || isValidDateOrTimestamp(data.dueDate)) &&
+             isValidString(data.createdBy, 1, 128) &&
+             isValidDateOrTimestamp(data.createdAt) &&
+             isValidDateOrTimestamp(data.updatedAt);
+    }
+
+    function isValidDocument(data, docId) {
+      let folders = ['drawings', 'invoices', 'estimates', 'photos', 'contracts', 'other'];
+      let allowedMimes = [
+        'image/jpeg', 'image/png', 'image/webp', 'application/pdf',
+        'application/acad', 'image/vnd.dwg', 'application/octet-stream'
+      ];
+      let visibilities = ['builder_team', 'managers_only'];
+      return hasRequiredFields(data, [
+               'projectId', 'builderId', 'folder', 'fileName', 'mimeType',
+               'sizeBytes', 'storagePath', 'visibility',
+               'uploadedBy', 'createdAt'
+             ]) &&
+             hasOnlyAllowedFields(data, [
+               'id', 'projectId', 'builderId', 'folder', 'fileName', 'mimeType',
+               'sizeBytes', 'storagePath', 'downloadUrl', 'visibility',
+               'uploadedBy', 'uploadedByName', 'aiSummary', 'createdAt'
+             ]) &&
+             isValidOptionalId(data, docId) &&
+             isValidString(data.projectId, 1, 128) &&
+             isValidString(data.builderId, 1, 128) &&
+             data.folder in folders &&
+             isValidString(data.fileName, 1, 255) &&
+             data.mimeType in allowedMimes &&
+             data.sizeBytes is int && data.sizeBytes > 0 && data.sizeBytes <= 15728640 &&
+             data.storagePath is string &&
+             data.storagePath.size() <= 300 &&
+             data.storagePath.matches("^builders/" + data.builderId + "/projects/" + data.projectId + "/" + data.folder + "/" + docId + "$") &&
+             !('downloadUrl' in data) &&
+             data.visibility in visibilities &&
+             isValidString(data.uploadedBy, 1, 128) &&
+             isValidOptionalString(data, 'uploadedByName', 1, 100) &&
+             isValidOptionalString(data, 'aiSummary', 0, 5000) &&
+             isValidDateOrTimestamp(data.createdAt);
+    }
+
+    function isValidNotification(data, notificationId) {
+      let types = ['quotation', 'order', 'delivery', 'project', 'kyc', 'announcement'];
+      return hasRequiredFields(data, ['recipientUid', 'type', 'title', 'body', 'isRead', 'createdAt']) &&
+             hasOnlyAllowedFields(data, ['id', 'recipientUid', 'builderId', 'type', 'title', 'body', 'link', 'isRead', 'createdAt']) &&
+             isValidOptionalId(data, notificationId) &&
+             isValidString(data.recipientUid, 1, 128) &&
+             isValidOptionalString(data, 'builderId', 1, 128) &&
+             data.type in types &&
+             isValidString(data.title, 1, 150) &&
+             isValidString(data.body, 1, 1000) &&
+             isValidOptionalString(data, 'link', 1, 300) &&
+             data.isRead is bool &&
+             isValidDateOrTimestamp(data.createdAt);
+    }
+
+    function isValidActivityLog(data, logId) {
+      return hasRequiredFields(data, [
+               'builderId', 'actorUid', 'actorName', 'action',
+               'entityType', 'entityId', 'createdAt'
+             ]) &&
+             hasOnlyAllowedFields(data, [
+               'id', 'builderId', 'projectId', 'actorUid', 'actorName',
+               'action', 'entityType', 'entityId', 'metadata', 'createdAt'
+             ]) &&
+             isValidOptionalId(data, logId) &&
+             isValidString(data.builderId, 1, 128) &&
+             isValidOptionalString(data, 'projectId', 1, 128) &&
+             isValidString(data.actorUid, 1, 128) &&
+             isValidString(data.actorName, 1, 100) &&
+             isValidString(data.action, 1, 100) &&
+             isValidString(data.entityType, 1, 64) &&
+             isValidString(data.entityId, 1, 128) &&
+             (!('metadata' in data) || data.metadata == null || (data.metadata is map && data.metadata.keys().size() <= 20)) &&
+             isValidDateOrTimestamp(data.createdAt);
+    }
+
+    function isValidAIThread(data, threadId) {
+      return hasRequiredFields(data, ['builderId', 'userUid', 'title', 'createdAt', 'updatedAt']) &&
+             hasOnlyAllowedFields(data, ['id', 'builderId', 'projectId', 'userUid', 'title', 'createdAt', 'updatedAt']) &&
+             isValidOptionalId(data, threadId) &&
+             isValidString(data.builderId, 1, 128) &&
+             isValidOptionalString(data, 'projectId', 1, 128) &&
+             isValidString(data.userUid, 1, 128) &&
+             isValidString(data.title, 1, 200) &&
+             isValidDateOrTimestamp(data.createdAt) &&
+             isValidDateOrTimestamp(data.updatedAt);
+    }
+
+    function isValidAIMessage(data, messageId) {
+      return hasRequiredFields(data, ['role', 'content', 'createdAt']) &&
+             hasOnlyAllowedFields(data, ['id', 'role', 'content', 'structuredPayload', 'createdAt']) &&
+             isValidOptionalId(data, messageId) &&
+             data.role in ['user', 'assistant'] &&
+             isValidString(data.content, 1, 16000) &&
+             (!('structuredPayload' in data) || data.structuredPayload == null || (data.structuredPayload is map && data.structuredPayload.keys().size() <= 30)) &&
+             isValidDateOrTimestamp(data.createdAt);
+    }
+
+    function isValidQuotationItem(item, quotationId) {
+      return item is map &&
+             item.id is string &&
+             item.quotationId == quotationId;
+    }
+
+    function isValidQuotationItems(items, quotationId) {
+      return items is list &&
+             items.size() > 0 &&
+             items.size() <= 10 &&
+             (items.size() <= 0 || isValidQuotationItem(items[0], quotationId)) &&
+             (items.size() <= 1 || isValidQuotationItem(items[1], quotationId)) &&
+             (items.size() <= 2 || isValidQuotationItem(items[2], quotationId)) &&
+             (items.size() <= 3 || isValidQuotationItem(items[3], quotationId)) &&
+             (items.size() <= 4 || isValidQuotationItem(items[4], quotationId)) &&
+             (items.size() <= 5 || isValidQuotationItem(items[5], quotationId)) &&
+             (items.size() <= 6 || isValidQuotationItem(items[6], quotationId)) &&
+             (items.size() <= 7 || isValidQuotationItem(items[7], quotationId)) &&
+             (items.size() <= 8 || isValidQuotationItem(items[8], quotationId)) &&
+             (items.size() <= 9 || isValidQuotationItem(items[9], quotationId));
+    }
+
+    function isValidQuotation(data, quotationId) {
+      return hasRequiredFields(data, [
+               'builderId', 'projectId', 'quoteNumber', 'status', 'subtotal',
+               'taxTotal', 'discountAmount', 'transportCharge', 'grandTotal',
+               'items', 'createdByUid', 'createdAt', 'updatedAt'
+             ]) &&
+             hasOnlyAllowedFields(data, [
+               'id', 'builderId', 'projectId', 'projectName', 'quoteNumber',
+               'status', 'subtotal', 'taxTotal', 'discountAmount',
+               'transportCharge', 'grandTotal', 'validUntil', 'shareToken',
+               'notes', 'items', 'createdByUid', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidOptionalId(data, quotationId) &&
+             isValidString(data.builderId, 1, 128) &&
+             isValidString(data.projectId, 1, 128) &&
+             isValidOptionalString(data, 'projectName', 1, 150) &&
+             isValidString(data.quoteNumber, 1, 64) &&
+             data.status in [
+               'draft', 'submitted', 'priced_by_admin', 'approved',
+               'converted_to_order', 'rejected'
+             ] &&
+             isValidNumberRange(data.subtotal, 0, 100000000000) &&
+             isValidNumberRange(data.taxTotal, 0, 100000000000) &&
+             isValidNumberRange(data.discountAmount, 0, 100000000000) &&
+             isValidNumberRange(data.transportCharge, 0, 100000000000) &&
+             isValidNumberRange(data.grandTotal, 0, 100000000000) &&
+             isValidOptionalString(data, 'validUntil', 1, 32) &&
+             isValidOptionalString(data, 'shareToken', 1, 128) &&
+             isValidOptionalString(data, 'notes', 0, 2000) &&
+             isValidQuotationItems(data.items, quotationId) &&
+             isValidString(data.createdByUid, 1, 128) &&
+             isValidDateOrTimestamp(data.createdAt) &&
+             isValidDateOrTimestamp(data.updatedAt);
+    }
+
+    function isValidOrderItem(item, orderId) {
+      return item is map &&
+             item.id is string &&
+             item.orderId == orderId;
+    }
+
+    function isValidOrderItems(items, orderId) {
+      return items is list &&
+             items.size() > 0 &&
+             items.size() <= 10 &&
+             (items.size() <= 0 || isValidOrderItem(items[0], orderId)) &&
+             (items.size() <= 1 || isValidOrderItem(items[1], orderId)) &&
+             (items.size() <= 2 || isValidOrderItem(items[2], orderId)) &&
+             (items.size() <= 3 || isValidOrderItem(items[3], orderId)) &&
+             (items.size() <= 4 || isValidOrderItem(items[4], orderId)) &&
+             (items.size() <= 5 || isValidOrderItem(items[5], orderId)) &&
+             (items.size() <= 6 || isValidOrderItem(items[6], orderId)) &&
+             (items.size() <= 7 || isValidOrderItem(items[7], orderId)) &&
+             (items.size() <= 8 || isValidOrderItem(items[8], orderId)) &&
+             (items.size() <= 9 || isValidOrderItem(items[9], orderId));
+    }
+
+    function hasApprovedQuotation(data) {
+      return !('quotationId' in data) ||
+             data.quotationId == null ||
+             (exists(/databases/$(database)/documents/quotations/$(data.quotationId)) &&
+              get(/databases/$(database)/documents/quotations/$(data.quotationId)).data.status == 'approved' &&
+              get(/databases/$(database)/documents/quotations/$(data.quotationId)).data.builderId == data.builderId &&
+              get(/databases/$(database)/documents/quotations/$(data.quotationId)).data.projectId == data.projectId);
+    }
+
+    function isValidOrder(data, orderId) {
+      return hasRequiredFields(data, [
+               'builderId', 'projectId', 'orderNumber', 'status',
+               'paymentStatus', 'paymentMethod', 'deliveryAddress',
+               'grandTotal', 'items', 'createdByUid', 'createdAt', 'updatedAt'
+             ]) &&
+             hasOnlyAllowedFields(data, [
+               'id', 'builderId', 'projectId', 'projectName', 'quotationId',
+               'orderNumber', 'status', 'paymentStatus', 'paymentMethod',
+               'deliveryAddress', 'expectedDeliveryAt', 'deliveredAt',
+               'trackingNote', 'discountAmount', 'transportCharge',
+               'grandTotal', 'items', 'createdByUid', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidOptionalId(data, orderId) &&
+             isValidString(data.builderId, 1, 128) &&
+             isValidString(data.projectId, 1, 128) &&
+             isValidOptionalString(data, 'projectName', 0, 150) &&
+             isValidOptionalString(data, 'quotationId', 1, 128) &&
+             isValidString(data.orderNumber, 1, 64) &&
+             data.status in [
+               'placed', 'confirmed', 'dispatched', 'in_transit',
+               'delivered', 'cancelled'
+             ] &&
+             data.paymentStatus in ['unpaid', 'partial', 'paid', 'cod'] &&
+             data.paymentMethod in ['upi', 'bank_transfer', 'cod', 'credit'] &&
+             isValidString(data.deliveryAddress, 5, 500) &&
+             (!('expectedDeliveryAt' in data) || data.expectedDeliveryAt == null || isValidDateOrTimestamp(data.expectedDeliveryAt)) &&
+             (!('deliveredAt' in data) || data.deliveredAt == null || isValidDateOrTimestamp(data.deliveredAt)) &&
+             isValidOptionalString(data, 'trackingNote', 0, 500) &&
+             (!('discountAmount' in data) || isValidNumberRange(data.discountAmount, 0, 100000000000)) &&
+             (!('transportCharge' in data) || isValidNumberRange(data.transportCharge, 0, 100000000000)) &&
+             isValidNumberRange(data.grandTotal, 0, 100000000000) &&
+             isValidOrderItems(data.items, orderId) &&
+             isValidString(data.createdByUid, 1, 128) &&
+             isValidDateOrTimestamp(data.createdAt) &&
+             isValidDateOrTimestamp(data.updatedAt);
+    }
+
+    function isValidExpense(data, expenseId) {
+      return hasRequiredFields(data, [
+               'builderId', 'projectId', 'category', 'vendorName',
+               'description', 'amount', 'expenseDate', 'createdByUid', 'createdAt'
+             ]) &&
+             hasOnlyAllowedFields(data, [
+               'id', 'builderId', 'projectId', 'projectName', 'category',
+               'vendorName', 'description', 'amount', 'expenseDate',
+               'receiptDocId', 'createdByUid', 'createdAt'
+             ]) &&
+             isValidOptionalId(data, expenseId) &&
+             isValidString(data.builderId, 1, 128) &&
+             isValidString(data.projectId, 1, 128) &&
+             isValidOptionalString(data, 'projectName', 1, 150) &&
+             data.category in ['material', 'labour', 'transportation', 'additional'] &&
+             isValidString(data.vendorName, 2, 150) &&
+             isValidString(data.description, 2, 1000) &&
+             isValidNumberRange(data.amount, 0.01, 100000000000) &&
+             isValidDateString(data.expenseDate) &&
+             isValidOptionalString(data, 'receiptDocId', 1, 128) &&
+             isValidString(data.createdByUid, 1, 128) &&
+             isValidDateOrTimestamp(data.createdAt);
+    }
+
+    function isValidProductRequirement(data, requirementId) {
+      let categories = [
+        'Tiles', 'Sanitaryware', 'Bathroom Fittings', 'Kitchen Products',
+        'Electrical Products', 'Plumbing Products', 'Paints', 'Cement',
+        'Steel', 'Doors', 'Windows', 'Other Construction Materials'
+      ];
+      return hasRequiredFields(data, [
+               'builderId', 'projectId', 'itemName', 'category', 'unit',
+               'quantity', 'estimatedUnitPrice', 'status', 'createdByUid', 'createdAt'
+             ]) &&
+             hasOnlyAllowedFields(data, [
+               'id', 'builderId', 'projectId', 'materialId', 'itemName',
+               'category', 'unit', 'quantity', 'dimensions',
+               'estimatedUnitPrice', 'notes', 'status', 'createdByUid', 'createdAt'
+             ]) &&
+             isValidOptionalId(data, requirementId) &&
+             isValidString(data.builderId, 1, 128) &&
+             isValidString(data.projectId, 1, 128) &&
+             isValidOptionalString(data, 'materialId', 1, 128) &&
+             isValidString(data.itemName, 1, 200) &&
+             data.category in categories &&
+             isValidString(data.unit, 1, 30) &&
+             isValidNumberRange(data.quantity, 0.000001, 1000000000) &&
+             isValidOptionalString(data, 'dimensions', 1, 120) &&
+             isValidNumberRange(data.estimatedUnitPrice, 0, 100000000) &&
+             isValidOptionalString(data, 'notes', 0, 1000) &&
+             data.status in ['draft', 'quoted', 'ordered'] &&
+             isValidString(data.createdByUid, 1, 128) &&
+             isValidDateOrTimestamp(data.createdAt);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // 1. User Profiles (Contains PII: email, phone — strictly owner or admin only)
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+
+      // Clients may only self-register as builder_owner or viewer with builderId == null.
+      // Elevated roles and builderId linkage are assigned by Cloud Functions / Admin SDK.
+      allow create: if isAuthenticated() &&
+                       isValidUser(request.resource.data, uid) &&
+                       (
+                         (isOwner(uid) &&
+                          request.resource.data.role in ['builder_owner', 'viewer'] &&
+                          request.resource.data.builderId == null &&
+                          request.resource.data.emailVerified == ('email_verified' in request.auth.token && request.auth.token.email_verified == true) &&
+                          isRecentOrValidDateString(request.resource.data.createdAt) &&
+                          isRecentOrValidDateString(request.resource.data.updatedAt)) ||
+                         isSuperAdmin() ||
+                         (isAdmin() && request.resource.data.role != 'super_admin')
+                       );
+
+      allow update: if isAuthenticated() &&
+                       isValidUser(request.resource.data, uid) &&
+                       areImmutableFieldsUnchanged(['uid', 'createdAt']) &&
+                       (
+                         (isOwner(uid) &&
+                          areImmutableFieldsUnchanged(['role', 'builderId', 'emailVerified']) &&
+                          isRecentOrValidDateString(request.resource.data.updatedAt)) ||
+                         isSuperAdmin() ||
+                         (isAdmin() &&
+                          resource.data.role != 'super_admin' &&
+                          request.resource.data.role != 'super_admin' &&
+                          !(isOwner(uid) && request.resource.data.role != resource.data.role))
+                       );
+
+      allow delete: if isSuperAdmin();
+    }
+
+    // 2. Builder Organizations & KYC Profiles
+    match /builders/{builderId} {
+      allow read: if isAdmin() ||
+                     (isAuthenticated() && resource.data.ownerUid == request.auth.uid) ||
+                     isBuilderMember(builderId);
+
+      // Clients cannot self-verify KYC or set admin/sync fields on creation.
+      allow create: if isAuthenticated() &&
+                       isValidBuilder(request.resource.data, builderId) &&
+                       (
+                         (request.resource.data.ownerUid == request.auth.uid &&
+                          request.resource.data.verificationStatus in ['pending', 'under_review'] &&
+                          (!('verifiedBy' in request.resource.data) || request.resource.data.verifiedBy == null) &&
+                          (!('verifiedAt' in request.resource.data) || request.resource.data.verifiedAt == null) &&
+                          (!('rejectionReason' in request.resource.data) || request.resource.data.rejectionReason == null) &&
+                          (!('supabaseId' in request.resource.data) || request.resource.data.supabaseId == null) &&
+                          isRecentOrValidDateString(request.resource.data.createdAt) &&
+                          isRecentOrValidDateString(request.resource.data.updatedAt)) ||
+                         isAdmin()
+                       );
+
+      allow update: if isAuthenticated() &&
+                       isValidBuilder(request.resource.data, builderId) &&
+                       areImmutableFieldsUnchanged(['ownerUid', 'createdAt']) &&
+                       (
+                         isAdmin() ||
+                         (isBuilderOwner(builderId) &&
+                          areImmutableFieldsUnchanged(['id', 'supabaseId', 'rejectionReason', 'verifiedBy', 'verifiedAt']) &&
+                          (request.resource.data.verificationStatus == resource.data.verificationStatus ||
+                           (resource.data.verificationStatus in ['pending', 'rejected'] &&
+                            request.resource.data.verificationStatus in ['pending', 'under_review'])) &&
+                          (resource.data.verificationStatus != 'verified' ||
+                           areImmutableFieldsUnchanged(['gstNumber', 'panNumber', 'documents'])) &&
+                          isRecentOrValidDateString(request.resource.data.updatedAt))
+                       );
+
+      allow delete: if isSuperAdmin();
+    }
+
+    // 3. Construction Projects
+    match /projects/{projectId} {
+      allow read: if isAdmin() ||
+                     isBuilderMember(resource.data.builderId) ||
+                     isActiveProjectMember(projectId);
+
+      allow create: if isAuthenticated() &&
+                       isValidProject(request.resource.data, projectId) &&
+                       (
+                         isAdmin() ||
+                         (isBuilderMember(request.resource.data.builderId) &&
+                          hasBuilderRoleFor(request.resource.data.builderId, ['builder_owner', 'project_manager']) &&
+                          request.resource.data.createdBy == request.auth.uid &&
+                          (!('supabaseId' in request.resource.data) || request.resource.data.supabaseId == null) &&
+                          isRecentOrValidDateString(request.resource.data.createdAt) &&
+                          isRecentOrValidDateString(request.resource.data.updatedAt))
+                       );
+
+      allow update: if isAuthenticated() &&
+                       isValidProject(request.resource.data, projectId) &&
+                       areImmutableFieldsUnchanged(['id', 'builderId', 'createdBy', 'createdAt']) &&
+                       (
+                         isAdmin() ||
+                         (isBuilderMember(resource.data.builderId) &&
+                          areImmutableFieldsUnchanged(['supabaseId']) &&
+                          (hasBuilderRoleFor(resource.data.builderId, ['builder_owner', 'project_manager']) ||
+                           hasProjectPermission(projectId, 'canEditProject')) &&
+                          isRecentOrValidDateString(request.resource.data.updatedAt))
+                       );
+
+      allow delete: if isAdmin() ||
+                       (isBuilderMember(resource.data.builderId) &&
+                        hasBuilderRoleFor(resource.data.builderId, ['builder_owner']));
+    }
+
+    // 4. Project Team Members & Granular Permissions
+    match /projectMembers/{memberId} {
+      allow read: if isAdmin() ||
+                     isBuilderMember(resource.data.builderId) ||
+                     (isAuthenticated() && 'userUid' in resource.data && resource.data.userUid == request.auth.uid);
+
+      // Membership creation and activation are performed by trusted Functions.
+      allow create: if false;
+
+      allow update: if isAuthenticated() &&
+                       isValidProjectMember(request.resource.data, memberId) &&
+                       areImmutableFieldsUnchanged([
+                         'id', 'projectId', 'builderId', 'createdAt',
+                         'userUid', 'email', 'inviteStatus'
+                       ]) &&
+                       (
+                         isAdmin() ||
+                         isBuilderOwner(resource.data.builderId) ||
+                         (isBuilderMember(resource.data.builderId) &&
+                          hasBuilderRoleFor(resource.data.builderId, ['project_manager']) &&
+                          resource.data.role != 'builder_owner' &&
+                          request.resource.data.role != 'builder_owner')
+                       );
+
+      allow delete: if isAdmin() ||
+                       isBuilderOwner(resource.data.builderId) ||
+                       (isBuilderMember(resource.data.builderId) &&
+                        hasBuilderRoleFor(resource.data.builderId, ['project_manager']) &&
+                        resource.data.role != 'builder_owner');
+    }
+
+    // Builder Quotations
+    match /quotations/{quotationId} {
+      allow read: if isAdmin() || isBuilderMember(resource.data.builderId);
+      allow create, update, delete: if false;
+    }
+
+    // Builder Orders
+    match /orders/{orderId} {
+      allow read: if isAdmin() || isBuilderMember(resource.data.builderId);
+      allow create, update, delete: if false;
+    }
+
+    // Project Expenses
+    match /expenses/{expenseId} {
+      allow read: if isAdmin() || isBuilderMember(resource.data.builderId);
+
+      allow create: if isAuthenticated() &&
+                       isValidExpense(request.resource.data, expenseId) &&
+                       isBuilderMember(request.resource.data.builderId) &&
+                       projectExistsInBuilder(request.resource.data.projectId, request.resource.data.builderId) &&
+                       request.resource.data.createdByUid == request.auth.uid &&
+                       (hasBuilderRoleFor(request.resource.data.builderId, ['builder_owner', 'accountant']) ||
+                        hasProjectPermission(request.resource.data.projectId, 'canManageExpenses')) &&
+                       isRecentOrValidDateString(request.resource.data.createdAt);
+
+      allow update: if false;
+
+      allow delete: if isAdmin() ||
+                       (isBuilderMember(resource.data.builderId) &&
+                        (hasBuilderRoleFor(resource.data.builderId, ['builder_owner', 'accountant']) ||
+                         hasProjectPermission(resource.data.projectId, 'canManageExpenses')));
+    }
+
+    // Product BOQ Requirements
+    match /productRequirements/{requirementId} {
+      allow read: if isAdmin() || isBuilderMember(resource.data.builderId);
+
+      allow create: if isAuthenticated() &&
+                       isValidProductRequirement(request.resource.data, requirementId) &&
+                       isBuilderMember(request.resource.data.builderId) &&
+                       projectExistsInBuilder(request.resource.data.projectId, request.resource.data.builderId) &&
+                       request.resource.data.createdByUid == request.auth.uid &&
+                       (hasBuilderRoleFor(request.resource.data.builderId, ['builder_owner', 'project_manager']) ||
+                        hasProjectPermission(request.resource.data.projectId, 'canManageMaterials')) &&
+                       isRecentOrValidDateString(request.resource.data.createdAt);
+
+      allow update: if isAuthenticated() &&
+                       isValidProductRequirement(request.resource.data, requirementId) &&
+                       areImmutableFieldsUnchanged([
+                         'id', 'builderId', 'projectId', 'materialId',
+                         'itemName', 'category', 'unit', 'quantity',
+                         'estimatedUnitPrice', 'createdByUid', 'createdAt'
+                       ]) &&
+                       isBuilderMember(resource.data.builderId) &&
+                       (hasBuilderRoleFor(resource.data.builderId, ['builder_owner', 'project_manager']) ||
+                        hasProjectPermission(resource.data.projectId, 'canManageMaterials'));
+
+      allow delete: if isAdmin() ||
+                       (isBuilderMember(resource.data.builderId) &&
+                        (hasBuilderRoleFor(resource.data.builderId, ['builder_owner', 'project_manager']) ||
+                         hasProjectPermission(resource.data.projectId, 'canManageMaterials')));
+    }
+
+    // 5. Material Catalog & Categories (Authenticated read; Admin-only write)
+    match /materials/{materialId} {
+      allow read: if isAuthenticated();
+      allow create: if isAdmin() && isValidMaterial(request.resource.data, materialId);
+      allow update: if isAdmin() && isValidMaterial(request.resource.data, materialId);
+      allow delete: if isAdmin();
+    }
+
+    match /categories/{categoryId} {
+      allow read: if isAuthenticated();
+      allow create: if isAdmin() && isValidCategory(request.resource.data, categoryId);
+      allow update: if isAdmin() && isValidCategory(request.resource.data, categoryId);
+      allow delete: if isAdmin();
+    }
+
+    // 6. Project Tasks
+    match /tasks/{taskId} {
+      allow read: if isAdmin() ||
+                     isBuilderMember(resource.data.builderId) ||
+                     isActiveProjectMember(resource.data.projectId);
+
+      allow create: if isAuthenticated() &&
+                       isValidTask(request.resource.data, taskId) &&
+                       (
+                         isAdmin() ||
+                         (isBuilderMember(request.resource.data.builderId) &&
+                          hasBuilderRoleFor(request.resource.data.builderId, ['builder_owner', 'project_manager', 'site_engineer']) &&
+                          projectExistsInBuilder(request.resource.data.projectId, request.resource.data.builderId) &&
+                          request.resource.data.createdBy == request.auth.uid &&
+                          isRecentOrValidDateString(request.resource.data.createdAt) &&
+                          isRecentOrValidDateString(request.resource.data.updatedAt))
+                       );
+
+      allow update: if isAuthenticated() &&
+                       isValidTask(request.resource.data, taskId) &&
+                       areImmutableFieldsUnchanged(['id', 'projectId', 'builderId', 'createdBy', 'createdAt']) &&
+                       (
+                         isAdmin() ||
+                         (isBuilderMember(resource.data.builderId) &&
+                          hasBuilderRoleFor(resource.data.builderId, ['builder_owner', 'project_manager', 'site_engineer']) &&
+                          isRecentOrValidDateString(request.resource.data.updatedAt)) ||
+                         ((isBuilderMember(resource.data.builderId) || isActiveProjectMember(resource.data.projectId)) &&
+                          'assigneeUid' in resource.data &&
+                          resource.data.assigneeUid == request.auth.uid &&
+                          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+                          isRecentOrValidDateString(request.resource.data.updatedAt))
+                       );
+
+      allow delete: if isAdmin() ||
+                       (isBuilderMember(resource.data.builderId) &&
+                        hasBuilderRoleFor(resource.data.builderId, ['builder_owner', 'project_manager']));
+    }
+
+    // 7. Project Documents Vault (Enforces builder_team vs managers_only visibility)
+    match /documents/{docId} {
+      allow read: if isAdmin() ||
+                     ((isBuilderMember(resource.data.builderId) || isActiveProjectMember(resource.data.projectId)) &&
+                      (resource.data.visibility == 'builder_team' ||
+                       hasBuilderRoleFor(resource.data.builderId, ['builder_owner', 'project_manager'])));
+
+      allow create: if isAuthenticated() &&
+                       isValidDocument(request.resource.data, docId) &&
+                       (
+                         isAdmin() ||
+                         (isBuilderMember(request.resource.data.builderId) &&
+                          (hasBuilderRoleFor(request.resource.data.builderId, ['builder_owner', 'project_manager', 'site_engineer', 'accountant']) ||
+                           hasProjectPermission(request.resource.data.projectId, 'canUploadDocs')) &&
+                          (request.resource.data.visibility == 'builder_team' ||
+                           hasBuilderRoleFor(request.resource.data.builderId, ['builder_owner', 'project_manager'])) &&
+                          projectExistsInBuilder(request.resource.data.projectId, request.resource.data.builderId) &&
+                          request.resource.data.uploadedBy == request.auth.uid &&
+                          (!('aiSummary' in request.resource.data) || request.resource.data.aiSummary == null) &&
+                          isRecentOrValidDateString(request.resource.data.createdAt))
+                       );
+
+      allow update: if isAuthenticated() &&
+                       isValidDocument(request.resource.data, docId) &&
+                       areImmutableFieldsUnchanged([
+                         'id', 'projectId', 'builderId', 'mimeType', 'sizeBytes',
+                         'storagePath', 'downloadUrl', 'uploadedBy', 'uploadedByName', 'createdAt'
+                       ]) &&
+                       (
+                         isAdmin() ||
+                         (isBuilderMember(resource.data.builderId) &&
+                          areImmutableFieldsUnchanged(['aiSummary']) &&
+                          (hasBuilderRoleFor(resource.data.builderId, ['builder_owner', 'project_manager']) ||
+                           (resource.data.uploadedBy == request.auth.uid &&
+                            resource.data.visibility == 'builder_team' &&
+                            areImmutableFieldsUnchanged(['visibility']))))
+                       );
+
+      allow delete: if isAdmin() ||
+                       (isBuilderMember(resource.data.builderId) &&
+                        (hasBuilderRoleFor(resource.data.builderId, ['builder_owner', 'project_manager']) ||
+                         (resource.data.uploadedBy == request.auth.uid &&
+                          resource.data.visibility == 'builder_team')));
+    }
+
+    // 8. Notifications (Server/Admin created; recipient can read and only mark isRead)
+    match /notifications/{notificationId} {
+      allow read: if isAdmin() || isOwner(resource.data.recipientUid);
+      allow create: if isAdmin() && isValidNotification(request.resource.data, notificationId);
+      allow update: if isAuthenticated() &&
+                       isValidNotification(request.resource.data, notificationId) &&
+                       areImmutableFieldsUnchanged(['id', 'recipientUid', 'builderId', 'type', 'title', 'body', 'link', 'createdAt']) &&
+                       (
+                         isAdmin() ||
+                         (isOwner(resource.data.recipientUid) &&
+                          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead']))
+                       );
+      allow delete: if isAdmin();
+    }
+
+    // 9. Activity Logs (Strictly Append-Only)
+    match /activityLogs/{logId} {
+      allow read: if isAdmin() || isBuilderMember(resource.data.builderId);
+
+      allow create: if isAuthenticated() &&
+                       isValidActivityLog(request.resource.data, logId) &&
+                       (
+                         isAdmin() ||
+                         (isBuilderMember(request.resource.data.builderId) &&
+                          hasBuilderRoleFor(request.resource.data.builderId, ['builder_owner', 'project_manager', 'site_engineer', 'accountant']) &&
+                          request.resource.data.actorUid == request.auth.uid &&
+                          (!('projectId' in request.resource.data) ||
+                           request.resource.data.projectId == null ||
+                           projectExistsInBuilder(request.resource.data.projectId, request.resource.data.builderId)) &&
+                          isRecentOrValidDateString(request.resource.data.createdAt))
+                       );
+
+      allow update, delete: if false;
+    }
+
+    // Audit records are written by trusted server code only.
+    match /auditLogs/{logId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // Invitation tokens are hashed and consumed only by trusted Cloud Functions.
+    match /teamInvitations/{invitationId} {
+      allow read, write: if false;
+    }
+
+    // 10. AI Assistant Threads & Messages
+    match /aiThreads/{threadId} {
+      allow read: if isAdmin() ||
+                     (isAuthenticated() &&
+                      resource.data.userUid == request.auth.uid &&
+                      isBuilderMember(resource.data.builderId));
+
+      allow create: if isAuthenticated() &&
+                       isValidAIThread(request.resource.data, threadId) &&
+                       (
+                         isAdmin() ||
+                         (request.resource.data.userUid == request.auth.uid &&
+                          isBuilderMember(request.resource.data.builderId) &&
+                          (!('projectId' in request.resource.data) ||
+                           request.resource.data.projectId == null ||
+                           projectExistsInBuilder(request.resource.data.projectId, request.resource.data.builderId)) &&
+                          isRecentOrValidDateString(request.resource.data.createdAt) &&
+                          isRecentOrValidDateString(request.resource.data.updatedAt))
+                       );
+
+      allow update: if isAuthenticated() &&
+                       isValidAIThread(request.resource.data, threadId) &&
+                       areImmutableFieldsUnchanged(['id', 'builderId', 'projectId', 'userUid', 'createdAt']) &&
+                       (
+                         isAdmin() ||
+                         (resource.data.userUid == request.auth.uid &&
+                          isBuilderMember(resource.data.builderId) &&
+                          isRecentOrValidDateString(request.resource.data.updatedAt))
+                       );
+
+      allow delete: if isAdmin() ||
+                       (isAuthenticated() &&
+                        resource.data.userUid == request.auth.uid &&
+                        isBuilderMember(resource.data.builderId));
+
+      match /messages/{messageId} {
+        allow read: if isAdmin() ||
+                       (isAuthenticated() &&
+                        exists(/databases/$(database)/documents/aiThreads/$(threadId)) &&
+                        get(/databases/$(database)/documents/aiThreads/$(threadId)).data.userUid == request.auth.uid &&
+                        isBuilderMember(get(/databases/$(database)/documents/aiThreads/$(threadId)).data.builderId));
+
+        allow create: if isAuthenticated() &&
+                         isValidAIMessage(request.resource.data, messageId) &&
+                         exists(/databases/$(database)/documents/aiThreads/$(threadId)) &&
+                         (
+                           isAdmin() ||
+                           (get(/databases/$(database)/documents/aiThreads/$(threadId)).data.userUid == request.auth.uid &&
+                            isBuilderMember(get(/databases/$(database)/documents/aiThreads/$(threadId)).data.builderId) &&
+                            request.resource.data.role == 'user' &&
+                            (!('structuredPayload' in request.resource.data) || request.resource.data.structuredPayload == null) &&
+                            isRecentOrValidDateString(request.resource.data.createdAt))
+                         );
+
+        allow update: if false;
+
+        allow delete: if isAdmin() ||
+                         (isAuthenticated() &&
+                          exists(/databases/$(database)/documents/aiThreads/$(threadId)) &&
+                          get(/databases/$(database)/documents/aiThreads/$(threadId)).data.userUid == request.auth.uid &&
+                          isBuilderMember(get(/databases/$(database)/documents/aiThreads/$(threadId)).data.builderId));
+      }
+    }
+
+    // Default Deny Catch-All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
